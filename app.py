@@ -1,4 +1,5 @@
 import os
+import time
 import uuid
 from flask import Flask, request, jsonify, render_template, make_response
 from flask_cors import CORS
@@ -31,8 +32,15 @@ def index():
     resp.set_cookie("session_id", session_id, max_age=1800, httponly=True)
     return resp
 
+LOCAL_INTENT_RESPONSES = {
+    "greeting": "Hello! I'm your Multi-Turn Conversational AI assistant. Ask me anything or test my 30-minute session memory!",
+    "farewell": "Goodbye! Your conversation history remains cached for 30 minutes if you return.",
+    "help": "I route routine intents locally via TF-IDF + MultinomialNB (<1ms) and escalate complex queries with 10-turn Redis memory to Gemini 1.5 Flash.",
+}
+
 @app.route("/chat", methods=["POST"])
 def chat():
+    start = time.perf_counter()
     session_id = get_or_create_session()
     data = request.get_json() or {}
     user_message = data.get("message", "").strip()
@@ -43,29 +51,39 @@ def chat():
     if len(user_message) > MAX_MESSAGE_LENGTH:
         return jsonify({"error": f"Message exceeds maximum allowed length of {MAX_MESSAGE_LENGTH} characters."}), 400
 
-    # 1. Intent classification layer
+    # 1. Intent classification layer (O(d) TF-IDF + MultinomialNB)
     intent_result = intent_service.predict(user_message)
+    intent_name = intent_result["intent"]
+    confidence = intent_result["confidence"]
 
     # 2. Retrieve conversation memory (last 10 pairs)
     history = memory_service.get_history(session_id)
 
-    # 3. Route to Gemini API
-    ai_response = gemini_service.generate_response(user_message, history)
+    # 3. Sub-millisecond local bypass for high-confidence routine intents
+    if not intent_result["bypass"] and intent_name in LOCAL_INTENT_RESPONSES and confidence >= 0.60:
+        ai_response = LOCAL_INTENT_RESPONSES[intent_name]
+        routed_via = "local_intent_classifier"
+    else:
+        ai_response = gemini_service.generate_response(user_message, history)
+        routed_via = "gemini_llm_with_memory"
 
-    # 4. Save to Redis with 30-min TTL
+    # 4. Save to Redis (or TTL fallback) with 30-min TTL
     memory_service.append_message_pair(session_id, user_message, ai_response)
 
     ttl = memory_service.get_remaining_ttl(session_id)
+    latency_ms = round((time.perf_counter() - start) * 1000, 2)
 
     response = jsonify({
         "response": ai_response,
-        "intent": intent_result["intent"],
-        "confidence": intent_result["confidence"],
+        "intent": intent_name,
+        "confidence": confidence,
         "bypass": intent_result["bypass"],
+        "routed_via": routed_via,
+        "latency_ms": latency_ms,
         "session_id": session_id,
         "remaining_ttl_seconds": ttl
     })
-    response.set_cookie("session_id", session_id, max_age=1800, httponly=True)
+    response.set_cookie("session_id", session_id, max_age=1800, httponly=True, samesite="Lax")
     return response
 
 @app.route("/history", methods=["GET"])
