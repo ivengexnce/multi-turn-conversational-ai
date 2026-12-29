@@ -12,8 +12,17 @@ from services.memory_service import MemoryService
 from services.gemini_service import GeminiService
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'default-dev-secret-key')
-CORS(app)
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY') or os.urandom(32).hex()
+_allowed_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+CORS(app, origins=_allowed_origins)
+
+
+@app.after_request
+def add_security_headers(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return resp
 
 intent_service = IntentService()
 memory_service = MemoryService()
@@ -83,7 +92,7 @@ def chat():
         "session_id": session_id,
         "remaining_ttl_seconds": ttl
     })
-    response.set_cookie("session_id", session_id, max_age=1800, httponly=True, samesite="Lax")
+    response.set_cookie("session_id", session_id, max_age=1800, httponly=True, samesite="Lax", secure=request.is_secure)
     return response
 
 @app.route("/history", methods=["GET"])
@@ -112,4 +121,4 @@ def health():
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    app.run(host="0.0.0.0", port=port, debug=os.getenv("FLASK_DEBUG", "false").lower() == "true")

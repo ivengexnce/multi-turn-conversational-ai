@@ -21,6 +21,13 @@ class TestConversationalAI(unittest.TestCase):
         self.assertEqual(hist.status_code, 200)
         self.assertGreaterEqual(len(hist.get_json()["history"]), 1)
 
+    def test_security_headers_and_dos_length_guard(self):
+        r = self.client.get("/health")
+        self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
+        oversized = self.client.post("/chat", json={"message": "A" * 2001})
+        self.assertEqual(oversized.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
